@@ -170,6 +170,9 @@ pub struct Found {
     pub notes: String,
     /// The feed's release date.
     pub date: Option<String>,
+    /// The feed's whole `latest.json`, for the entries only the app knows, such as an addon
+    /// offer. `None` when nothing is published on the track yet.
+    pub raw_json: Option<serde_json::Value>,
 }
 
 /// Reads the track's feed through the updater plugin: the version and notes always, an update to
@@ -198,6 +201,7 @@ pub async fn check(
                 version: None,
                 notes: String::new(),
                 date: None,
+                raw_json: None,
             });
         }
         Err(e) => return Err(format!("Could not check for updates: {e}")),
@@ -213,10 +217,12 @@ pub async fn check(
         config.notes_drop_prefixes,
     );
     let date = update.date.map(|d| d.to_string());
+    let raw_json = update.raw_json.clone();
     Ok(Found {
         update: (version > *current && enabled(current, config.base_env)).then_some(update),
         version: Some(version),
         notes,
         date,
+        raw_json: Some(raw_json),
     })
 }
