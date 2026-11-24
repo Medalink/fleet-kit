@@ -11,3 +11,34 @@ Rust crates every app in the owner's fleet shares, one crate per system. Apps de
 ## Crates
 
 - `fleet-updater`: stable and beta update tracks read from a signed `latest.json`, from Scarlet's updater.
+
+## fleet-updater
+
+The app depends on the crate by tag, keeps its own saved track and install path, and registers the plugin unless the config turns it off:
+
+```toml
+[dependencies]
+fleet-updater = { git = "https://github.com/Medalink/fleet-kit", tag = "fleet-updater-v0.1.0" }
+```
+
+```rust
+let config = fleet_updater::UpdaterConfig {
+    base_env: "SCARLET_UPDATE_BASE",
+    feed_base: "https://github.com/Medalink/scarlet-app/releases".into(),
+    beta_channel: "beta-channel".into(),
+    notes_drop_prefixes: &["Install:", "App commit:", "Beta of "],
+};
+
+// in the Tauri builder, when the app config wants the plugin:
+.plugin(tauri_plugin_updater::Builder::new().build())
+
+// a check: feed version and notes always, an installer only when newer
+let version = fleet_updater::version(&app);
+let track = fleet_updater::Track::resolve(saved_track.as_deref(), &version);
+let found = fleet_updater::check(&app, &config, track, &version).await?;
+if let Some(update) = found.update {
+    update.download_and_install(on_chunk, on_finish).await?;
+}
+```
+
+`plugins.updater.active: false` in the app config keeps the plugin unregistered (`fleet_updater::is_active`); test and perf builds set it so they never reach the feed. The feed's pubkey and minisign signature check stay in the app's `tauri.conf.json`.
