@@ -3,9 +3,9 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
-license = "LicenseRef-Proprietary"
+license = "GPL-3.0-only"
 publish = false
 
 [workspace.lints.rust]
