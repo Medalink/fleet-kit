@@ -1,4 +1,4 @@
-//! The update channel every Tauri app in the fleet shares: stable and beta tracks read from a
+//! The update channel every Tauri app in the fleet shares: release and beta tracks read from a
 //! signed `latest.json`.
 //!
 //! The app registers `tauri-plugin-updater` unless [`is_active`] says its config turns the plugin
@@ -8,29 +8,55 @@
 //! installer unless the override base env var points the check at a test server. The app keeps to
 //! itself where it stores the saved [`Track`] and how it installs the update it is offered.
 //!
-//! # Refused versions
+//! # Feed contract
 //!
-//! A feed may carry `min_supported` and `min_supported_signature`, a minisign signature of the
-//! version text. [`check`] reads them into [`Found::support`], and both refusals are one typed
-//! outcome the app turns into "Update required to sync and publish":
+//! `latest.json` is Tauri's static updater manifest (`version`, `notes`, `pub_date`, `platforms`)
+//! plus two optional fields:
+//!
+//! | Field                    | Value                                                           |
+//! | ------------------------ | --------------------------------------------------------------- |
+//! | `min_supported`          | Semver text, a leading `v` allowed. Absent or `null`: no minimum. Any other type: malformed feed. |
+//! | `min_supported_signature`| Base64 minisign signature, as `tauri signer sign` writes it, of the message below. |
+//!
+//! The signed message is exactly the UTF-8 bytes
+//! `min_supported:<identifier>:<track>:<version>`, with no trailing newline. `<identifier>` is the
+//! `identifier` of the app's Tauri config, `<track>` is [`Track::key`] (`release` or `beta`), and
+//! `<version>` is the text of the `min_supported` field exactly as published. The key is the one
+//! the updater verifies installers with, `plugins.updater.pubkey`. Binding the identifier and the
+//! track keeps a signature made for another app or for the beta feed from replaying onto this
+//! feed.
+//!
+//! [`Found::support`] is one of:
+//!
+//! | [`Support`]                | When                                                                 |
+//! | -------------------------- | -------------------------------------------------------------------- |
+//! | `Supported`                | A dev build, a feed with no minimum, or a build at or above a verified minimum. |
+//! | `UpdateRequired`           | A verified minimum is above the build, or the server answered 426.   |
+//! | `Unverified(reason)`       | The feed carries a minimum that cannot be trusted: no signature, a wrong one, no public key in the config, or a malformed field. The update offer is unaffected. |
+//! | `Unknown`                  | No feed was read: nothing published on the track, a non-2xx answer, or 204. |
+//!
+//! Only `UpdateRequired` is a refusal. An app clears a refusal it holds only on `Supported`, so a
+//! transient feed error or an unverifiable minimum never lifts it. Versions compare by semver
+//! precedence, so build metadata (`1.2.3+abc`) never changes an outcome.
 //!
 //! ```no_run
 //! use fleet_updater::Support;
 //!
-//! # fn show(found: fleet_updater::Found, website_status: u16) {
-//! // 1. The feed says this build is below the signed minimum.
-//! if let Support::UpdateRequired { min_supported } = &found.support {
-//!     let _ = min_supported; // Some(version), show it
+//! # fn show(found: fleet_updater::Found, server_status: u16) {
+//! match &found.support {
+//!     Support::UpdateRequired { min_supported } => { let _ = min_supported; }
+//!     Support::Unverified(reason) => { let _ = reason; }
+//!     Support::Supported | Support::Unknown => {}
 //! }
-//! // 2. The website answered a request with 426 Upgrade Required.
-//! if let Some(Support::UpdateRequired { .. }) = Support::from_status(website_status) {
-//!     // same message; `min_supported` is None
+//! if Support::from_status(server_status).is_some_and(|s| s.is_refused()) {
+//!     // the server refused the build with 426: same refusal, `min_supported` is None
 //! }
-//! // Anything else: `Support::Supported`, nothing to show.
 //! # }
 //! ```
 //!
-//! A minimum with a missing or wrong signature is an error from [`check`], never a refusal.
+//! `cargo run -p fleet-updater --example support_check -- <feed.json> <pubkey> <identifier>
+//! <track> <version>` prints the outcome for a feed file, which is how a feed publisher checks a
+//! signature before deploying it.
 
 use std::time::Duration;
 
@@ -41,9 +67,9 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 /// Which feed an app reads: the newest release, or the fixed beta channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Track {
-    /// The latest release's feed, `<feed_base>/latest/download/latest.json`.
+    /// The newest release's feed.
     Release,
-    /// The fixed beta-channel release's feed, replaced on every beta publish.
+    /// The beta channel's feed, replaced on every beta publish.
     Beta,
 }
 
@@ -125,21 +151,31 @@ pub fn is_active(config: &Config) -> bool {
         .unwrap_or(true)
 }
 
+/// Where an app's feeds sit under its `feed_base`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FeedLayout {
+    /// GitHub releases: the release track reads `<feed_base>/latest/download/latest.json`, the
+    /// beta track `<feed_base>/download/<beta_channel>/latest.json`, where `beta_channel` is the
+    /// tag of the fixed release whose `latest.json` is the beta feed.
+    GithubReleases { beta_channel: String },
+    /// A plain directory tree, e.g. an app's own website: each track reads
+    /// `<feed_base>/<track key>/latest.json`.
+    Directory,
+}
+
 /// The names and URLs an app gives the updater.
 ///
-/// `feed_base` is the app's GitHub releases base, e.g.
-/// `https://github.com/Medalink/scarlet-app/releases`: the release track reads
-/// `<feed_base>/latest/download/latest.json`, the beta track
-/// `<feed_base>/download/<beta_channel>/latest.json`. When the env var named `base_env` is set,
-/// both tracks read `<base>/<track key>/latest.json` from it instead.
+/// `feed_base` plus `layout` give each track's `latest.json`. When the env var named `base_env`
+/// is set, both tracks read `<base>/<track key>/latest.json` from it instead, whatever the
+/// layout.
 #[derive(Clone)]
 pub struct UpdaterConfig {
     /// Name of the env var whose value overrides the feed base, e.g. `SCARLET_UPDATE_BASE`.
     pub base_env: &'static str,
-    /// The app's release feed base.
+    /// The app's feed base, e.g. `https://github.com/Medalink/scarlet-app/releases`.
     pub feed_base: String,
-    /// Tag of the fixed release whose `latest.json` is the beta track's feed.
-    pub beta_channel: String,
+    /// How the tracks' feeds sit under `feed_base`.
+    pub layout: FeedLayout,
     /// Starts of release-note lines meant for whoever cuts the release, not for users.
     pub notes_drop_prefixes: &'static [&'static str],
 }
@@ -147,17 +183,17 @@ pub struct UpdaterConfig {
 impl UpdaterConfig {
     /// The URL of the track's `latest.json`, from the override base when the env var is set.
     pub fn feed_url(&self, track: Track) -> Result<tauri::Url, String> {
-        let text = match override_base(self.base_env) {
-            Some(base) => format!("{base}/{}/latest.json", track.key()),
-            None => match track {
-                Track::Release => format!("{}/latest/download/latest.json", self.feed_base),
-                Track::Beta => {
-                    format!(
-                        "{}/download/{}/latest.json",
-                        self.feed_base, self.beta_channel
-                    )
-                }
-            },
+        let text = match (override_base(self.base_env), &self.layout, track) {
+            (Some(base), _, _) => format!("{base}/{}/latest.json", track.key()),
+            (None, FeedLayout::Directory, _) => {
+                format!("{}/{}/latest.json", self.feed_base, track.key())
+            }
+            (None, FeedLayout::GithubReleases { .. }, Track::Release) => {
+                format!("{}/latest/download/latest.json", self.feed_base)
+            }
+            (None, FeedLayout::GithubReleases { beta_channel }, Track::Beta) => {
+                format!("{}/download/{beta_channel}/latest.json", self.feed_base)
+            }
         };
         text.parse()
             .map_err(|e| format!("Invalid update address ({text}): {e}"))
@@ -185,17 +221,23 @@ pub fn clean_notes(body: &str, drop_prefixes: &[&str]) -> String {
 /// The HTTP status a server answers to a client whose version it no longer supports.
 pub const UPGRADE_REQUIRED: u16 = 426;
 
-/// Whether the running build may still use the app's online features.
+/// Whether the running build may still use the app's online features, see the feed contract in
+/// the crate docs.
 ///
-/// Below the feed's signed `min_supported` the app keeps working offline and shows
-/// "Update required to sync and publish". The same outcome comes from a server that refuses the
-/// build's requests with [`UPGRADE_REQUIRED`], see [`Support::from_status`].
+/// Below the feed's signed `min_supported` the app keeps working offline and blocks its online
+/// features until it updates. The same refusal comes from a server that answers the build's
+/// requests with [`UPGRADE_REQUIRED`], see [`Support::from_status`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Support {
-    /// The build is new enough, or the feed names no minimum, or the build is a dev build.
+    /// A dev build, a feed with no minimum, or a build at or above a verified minimum.
     Supported,
-    /// The build is refused and must update before it syncs or publishes.
+    /// The build is refused and must update before it uses the online features.
     UpdateRequired { min_supported: Option<Version> },
+    /// The feed carries a `min_supported` that could not be trusted, with the reason. It refuses
+    /// nothing and clears nothing; the update offer is unaffected.
+    Unverified(String),
+    /// No feed was read, so nothing is known about support.
+    Unknown,
 }
 
 impl Support {
@@ -208,47 +250,68 @@ impl Support {
         })
     }
 
-    /// Whether the app must show its update-required message.
+    /// Whether the app must block its online features and ask for an update.
     #[must_use]
     pub fn is_refused(&self) -> bool {
         matches!(self, Self::UpdateRequired { .. })
     }
+
+    /// Whether the feed vouched for the build, the only outcome that may clear a refusal.
+    #[must_use]
+    pub fn is_supported(&self) -> bool {
+        matches!(self, Self::Supported)
+    }
 }
 
-/// The `min_supported` a feed carries, or `Supported` when it carries none.
+/// The support a feed's `min_supported` gives `current` on `track`, per the feed contract in the
+/// crate docs. `pubkey` is `plugins.updater.pubkey`, base64 as `tauri signer` writes it, and
+/// `identifier` the app's Tauri config identifier.
 ///
-/// The feed's `min_supported` is a version string and its `min_supported_signature` a minisign
-/// signature of those exact bytes, from the key the updater verifies installers with
-/// (`plugins.updater.pubkey`, base64 as `tauri signer` writes it). A minimum with a missing or
-/// wrong signature is an error, never a refusal, so a tampered feed cannot lock builds out. Dev
-/// builds are always `Supported`.
+/// Dev builds are `Supported` before anything is verified, and so is a feed whose `min_supported`
+/// is absent or `null`.
+///
+/// # Errors
+///
+/// A `min_supported` of another type than string, one with no signature, one with no `pubkey` to
+/// check it against, a signature that does not match, or a version that is not semver. None of
+/// these may refuse a build.
 pub fn support(
     raw_json: &serde_json::Value,
-    pubkey: &str,
+    pubkey: Option<&str>,
+    identifier: &str,
+    track: Track,
     current: &Version,
 ) -> Result<Support, String> {
-    let Some(min) = raw_json
-        .get("min_supported")
-        .and_then(serde_json::Value::as_str)
-    else {
+    if is_dev(current) {
         return Ok(Support::Supported);
+    }
+    let min = match raw_json.get("min_supported") {
+        None | Some(serde_json::Value::Null) => return Ok(Support::Supported),
+        Some(serde_json::Value::String(min)) => min,
+        Some(other) => {
+            return Err(format!(
+                "The update feed's min_supported must be a string, not {other}"
+            ));
+        }
     };
     let signature = raw_json
         .get("min_supported_signature")
         .and_then(serde_json::Value::as_str)
         .ok_or("The update feed's min_supported is not signed")?;
-    verify_minimum(min, signature, pubkey)?;
-    let min = Version::parse(min)
+    let pubkey = pubkey.ok_or("The app config has no updater public key to check min_supported")?;
+    let message = format!("min_supported:{identifier}:{}:{min}", track.key());
+    verify_message(&message, signature, pubkey)?;
+    let min_version = Version::parse(min.trim_start_matches('v'))
         .map_err(|e| format!("The update feed reported an invalid min_supported ({min}): {e}"))?;
-    if is_dev(current) || *current >= min {
+    if current.cmp_precedence(&min_version).is_ge() {
         return Ok(Support::Supported);
     }
     Ok(Support::UpdateRequired {
-        min_supported: Some(min),
+        min_supported: Some(min_version),
     })
 }
 
-fn verify_minimum(min: &str, signature: &str, pubkey: &str) -> Result<(), String> {
+fn verify_message(message: &str, signature: &str, pubkey: &str) -> Result<(), String> {
     use base64::Engine as _;
     let decode = |label: &str, text: &str| -> Result<String, String> {
         let bytes = base64::engine::general_purpose::STANDARD
@@ -261,7 +324,7 @@ fn verify_minimum(min: &str, signature: &str, pubkey: &str) -> Result<(), String
     let signature =
         minisign_verify::Signature::decode(&decode("min_supported signature", signature)?)
             .map_err(|e| format!("The min_supported signature is invalid: {e}"))?;
-    key.verify(min.as_bytes(), &signature, false)
+    key.verify(message.as_bytes(), &signature, false)
         .map_err(|e| format!("The min_supported signature does not match: {e}"))
 }
 
@@ -273,8 +336,8 @@ pub fn pubkey(config: &Config) -> Option<&str> {
 
 /// What one check of a feed found.
 pub struct Found {
-    /// The update to install, only when the feed's version is newer than the app's and the app is
-    /// [`enabled`].
+    /// The update to install, only when the feed's version is newer than the app's by semver
+    /// precedence and the app is [`enabled`].
     pub update: Option<Update>,
     /// The feed's version, whatever it is. `None` when nothing is published on the track yet,
     /// which is the case until the first release.
@@ -286,15 +349,34 @@ pub struct Found {
     /// The feed's whole `latest.json`, for the entries only the app knows, such as an addon
     /// offer. `None` when nothing is published on the track yet.
     pub raw_json: Option<serde_json::Value>,
-    /// Whether the running build is new enough for the feed's signed `min_supported`, see
-    /// [`support`]. `Supported` when nothing is published on the track yet.
+    /// What the feed says about the running build, see [`support`]. `Unknown` when no feed was
+    /// read.
     pub support: Support,
 }
 
+impl Found {
+    fn unpublished() -> Self {
+        Self {
+            update: None,
+            version: None,
+            notes: String::new(),
+            date: None,
+            raw_json: None,
+            support: Support::Unknown,
+        }
+    }
+}
+
 /// Reads the track's feed through the updater plugin: the version and notes always, an update to
-/// install only when it is newer. A feed with nothing published on it yet comes back `Ok` with no
-/// version, not an error. The updater plugin must be registered on the app, which [`is_active`]
+/// install only when it is newer. A feed with nothing published on it yet, or one that answers
+/// with a non-2xx status, comes back `Ok` with no version and `Support::Unknown`, not an error. A
+/// minimum that fails verification never fails the check: it comes back as
+/// `Support::Unverified`. The updater plugin must be registered on the app, which [`is_active`]
 /// gates.
+///
+/// # Errors
+///
+/// The feed address is invalid, the request fails, or the feed's `version` is not semver.
 pub async fn check(
     app: &AppHandle,
     config: &UpdaterConfig,
@@ -312,18 +394,11 @@ pub async fn check(
     let update = match updater.check().await {
         Ok(Some(u)) => u,
         Ok(None) | Err(tauri_plugin_updater::Error::ReleaseNotFound) => {
-            return Ok(Found {
-                update: None,
-                version: None,
-                notes: String::new(),
-                date: None,
-                raw_json: None,
-                support: Support::Supported,
-            });
+            return Ok(Found::unpublished());
         }
         Err(e) => return Err(format!("Could not check for updates: {e}")),
     };
-    let version = Version::parse(&update.version).map_err(|e| {
+    let version = Version::parse(update.version.trim_start_matches('v')).map_err(|e| {
         format!(
             "The update feed reported an invalid version ({}): {e}",
             update.version
@@ -335,13 +410,18 @@ pub async fn check(
     );
     let date = update.date.map(|d| d.to_string());
     let raw_json = update.raw_json.clone();
-    let support = match pubkey(app.config()) {
-        Some(key) => support(&raw_json, key, current)?,
-        None => Support::Supported,
-    };
+    let support = support(
+        &raw_json,
+        pubkey(app.config()),
+        &app.config().identifier,
+        track,
+        current,
+    )
+    .unwrap_or_else(Support::Unverified);
     Ok(Found {
         support,
-        update: (version > *current && enabled(current, config.base_env)).then_some(update),
+        update: (version.cmp_precedence(current).is_gt() && enabled(current, config.base_env))
+            .then_some(update),
         version: Some(version),
         notes,
         date,
