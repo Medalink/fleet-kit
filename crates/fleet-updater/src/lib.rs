@@ -195,10 +195,7 @@ pub enum Support {
     /// The build is new enough, or the feed names no minimum, or the build is a dev build.
     Supported,
     /// The build is refused and must update before it syncs or publishes.
-    UpdateRequired {
-        /// The oldest version the server accepts; `None` when only a bare 426 said so.
-        min_supported: Option<Version>,
-    },
+    UpdateRequired { min_supported: Option<Version> },
 }
 
 impl Support {
