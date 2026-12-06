@@ -60,7 +60,7 @@
 //! # }
 //! ```
 //!
-//! `cargo run -p fleet-updater --example support_check -- <feed.json> <pubkey> <identifier>
+//! `cargo run -p fleet-updater --example support_check -- <feed.json> <pubkey file> <identifier>
 //! <track> <version>` prints the outcome for a feed file, which is how a feed publisher checks a
 //! signature before deploying it.
 
@@ -292,6 +292,9 @@ pub fn support(
     if is_dev(current) {
         return Ok(Support::Supported);
     }
+    if !raw_json.is_object() {
+        return Err("The update feed is not a JSON object".into());
+    }
     let min = match raw_json.get("min_supported") {
         None | Some(serde_json::Value::Null) => return Ok(Support::Supported),
         Some(serde_json::Value::String(min)) => min,
@@ -352,15 +355,15 @@ pub struct Found {
     /// The update to install, only when the feed's version is newer than the app's by semver
     /// precedence and the app is [`enabled`].
     pub update: Option<Update>,
-    /// The feed's version, whatever it is. `None` when nothing is published on the track yet,
-    /// which is the case until the first release.
+    /// The feed's version, whatever it is. `None` when no feed was read: nothing is published on the
+    /// track yet (the case until the first release), the server answered 204 or a non-2xx status.
     pub version: Option<Version>,
     /// The feed's release notes, cleaned by [`clean_notes`].
     pub notes: String,
     /// The feed's release date.
     pub date: Option<String>,
     /// The feed's whole `latest.json`, for the entries only the app knows, such as an offer
-    /// only the app understands. `None` when nothing is published on the track yet.
+    /// only the app understands. `None` when no feed was read.
     pub raw_json: Option<serde_json::Value>,
     /// What the feed says about the running build, see [`support`]. `Unknown` when no feed was
     /// read.
