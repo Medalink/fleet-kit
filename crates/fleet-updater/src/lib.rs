@@ -7,6 +7,30 @@
 //! newer. A build with the placeholder version `0.0.0-dev`, a plain `cargo build`, never offers an
 //! installer unless the override base env var points the check at a test server. The app keeps to
 //! itself where it stores the saved [`Track`] and how it installs the update it is offered.
+//!
+//! # Refused versions
+//!
+//! A feed may carry `min_supported` and `min_supported_signature`, a minisign signature of the
+//! version text. [`check`] reads them into [`Found::support`], and both refusals are one typed
+//! outcome the app turns into "Update required to sync and publish":
+//!
+//! ```no_run
+//! use fleet_updater::Support;
+//!
+//! # fn show(found: fleet_updater::Found, website_status: u16) {
+//! // 1. The feed says this build is below the signed minimum.
+//! if let Support::UpdateRequired { min_supported } = &found.support {
+//!     let _ = min_supported; // Some(version), show it
+//! }
+//! // 2. The website answered a request with 426 Upgrade Required.
+//! if let Some(Support::UpdateRequired { .. }) = Support::from_status(website_status) {
+//!     // same message; `min_supported` is None
+//! }
+//! // Anything else: `Support::Supported`, nothing to show.
+//! # }
+//! ```
+//!
+//! A minimum with a missing or wrong signature is an error from [`check`], never a refusal.
 
 use std::time::Duration;
 
@@ -158,6 +182,98 @@ pub fn clean_notes(body: &str, drop_prefixes: &[&str]) -> String {
     out.join("\n").trim().to_string()
 }
 
+/// The HTTP status a server answers to a client whose version it no longer supports.
+pub const UPGRADE_REQUIRED: u16 = 426;
+
+/// Whether the running build may still use the app's online features.
+///
+/// Below the feed's signed `min_supported` the app keeps working offline and shows
+/// "Update required to sync and publish". The same outcome comes from a server that refuses the
+/// build's requests with [`UPGRADE_REQUIRED`], see [`Support::from_status`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Support {
+    /// The build is new enough, or the feed names no minimum, or the build is a dev build.
+    Supported,
+    /// The build is refused and must update before it syncs or publishes.
+    UpdateRequired {
+        /// The oldest version the server accepts; `None` when only a bare 426 said so.
+        min_supported: Option<Version>,
+    },
+}
+
+impl Support {
+    /// The refusal a bare HTTP status stands for: [`UPGRADE_REQUIRED`] is `UpdateRequired`, any
+    /// other status says nothing about support.
+    #[must_use]
+    pub fn from_status(status: u16) -> Option<Self> {
+        (status == UPGRADE_REQUIRED).then_some(Self::UpdateRequired {
+            min_supported: None,
+        })
+    }
+
+    /// Whether the app must show its update-required message.
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        matches!(self, Self::UpdateRequired { .. })
+    }
+}
+
+/// The `min_supported` a feed carries, or `Supported` when it carries none.
+///
+/// The feed's `min_supported` is a version string and its `min_supported_signature` a minisign
+/// signature of those exact bytes, from the key the updater verifies installers with
+/// (`plugins.updater.pubkey`, base64 as `tauri signer` writes it). A minimum with a missing or
+/// wrong signature is an error, never a refusal, so a tampered feed cannot lock builds out. Dev
+/// builds are always `Supported`.
+pub fn support(
+    raw_json: &serde_json::Value,
+    pubkey: &str,
+    current: &Version,
+) -> Result<Support, String> {
+    let Some(min) = raw_json
+        .get("min_supported")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Ok(Support::Supported);
+    };
+    let signature = raw_json
+        .get("min_supported_signature")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("The update feed's min_supported is not signed")?;
+    verify_minimum(min, signature, pubkey)?;
+    let min = Version::parse(min)
+        .map_err(|e| format!("The update feed reported an invalid min_supported ({min}): {e}"))?;
+    if is_dev(current) || *current >= min {
+        return Ok(Support::Supported);
+    }
+    Ok(Support::UpdateRequired {
+        min_supported: Some(min),
+    })
+}
+
+fn verify_minimum(min: &str, signature: &str, pubkey: &str) -> Result<(), String> {
+    use base64::Engine as _;
+    let decode = |label: &str, text: &str| -> Result<String, String> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(text.trim())
+            .map_err(|e| format!("The {label} is not base64: {e}"))?;
+        String::from_utf8(bytes).map_err(|e| format!("The {label} is not text: {e}"))
+    };
+    let key = minisign_verify::PublicKey::decode(&decode("updater public key", pubkey)?)
+        .map_err(|e| format!("The updater public key is invalid: {e}"))?;
+    let signature =
+        minisign_verify::Signature::decode(&decode("min_supported signature", signature)?)
+            .map_err(|e| format!("The min_supported signature is invalid: {e}"))?;
+    key.verify(min.as_bytes(), &signature, false)
+        .map_err(|e| format!("The min_supported signature does not match: {e}"))
+}
+
+/// The updater public key from the app config, `plugins.updater.pubkey`.
+#[must_use]
+pub fn pubkey(config: &Config) -> Option<&str> {
+    config.plugins.0.get("updater")?.get("pubkey")?.as_str()
+}
+
 /// What one check of a feed found.
 pub struct Found {
     /// The update to install, only when the feed's version is newer than the app's and the app is
@@ -173,6 +289,9 @@ pub struct Found {
     /// The feed's whole `latest.json`, for the entries only the app knows, such as an addon
     /// offer. `None` when nothing is published on the track yet.
     pub raw_json: Option<serde_json::Value>,
+    /// Whether the running build is new enough for the feed's signed `min_supported`, see
+    /// [`support`]. `Supported` when nothing is published on the track yet.
+    pub support: Support,
 }
 
 /// Reads the track's feed through the updater plugin: the version and notes always, an update to
@@ -202,6 +321,7 @@ pub async fn check(
                 notes: String::new(),
                 date: None,
                 raw_json: None,
+                support: Support::Supported,
             });
         }
         Err(e) => return Err(format!("Could not check for updates: {e}")),
@@ -218,7 +338,12 @@ pub async fn check(
     );
     let date = update.date.map(|d| d.to_string());
     let raw_json = update.raw_json.clone();
+    let support = match pubkey(app.config()) {
+        Some(key) => support(&raw_json, key, current)?,
+        None => Support::Supported,
+    };
     Ok(Found {
+        support,
         update: (version > *current && enabled(current, config.base_env)).then_some(update),
         version: Some(version),
         notes,
