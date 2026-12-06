@@ -39,6 +39,12 @@
 //! transient feed error or an unverifiable minimum never lifts it. Versions compare by semver
 //! precedence, so build metadata (`1.2.3+abc`) never changes an outcome.
 //!
+//! The absence of a minimum cannot be signed, and the signed message carries no date. Whoever
+//! controls the feed can therefore drop `min_supported`, or replay an older signed one for the
+//! same app and track, and get `Supported`. The signature protects against a forged or misplaced
+//! minimum, not against a feed that withholds one; a server that must refuse a build answers its
+//! requests with 426 ([`Support::from_status`]) instead of relying on the feed alone.
+//!
 //! ```no_run
 //! use fleet_updater::Support;
 //!
@@ -170,9 +176,9 @@ pub enum FeedLayout {
 /// layout.
 #[derive(Clone)]
 pub struct UpdaterConfig {
-    /// Name of the env var whose value overrides the feed base, e.g. `SCARLET_UPDATE_BASE`.
+    /// Name of the env var whose value overrides the feed base, e.g. `APP_UPDATE_BASE`.
     pub base_env: &'static str,
-    /// The app's feed base, e.g. `https://github.com/Medalink/scarlet-app/releases`.
+    /// The app's feed base, e.g. `https://github.com/<owner>/<app>/releases`.
     pub feed_base: String,
     /// How the tracks' feeds sit under `feed_base`.
     pub layout: FeedLayout,
@@ -183,16 +189,17 @@ pub struct UpdaterConfig {
 impl UpdaterConfig {
     /// The URL of the track's `latest.json`, from the override base when the env var is set.
     pub fn feed_url(&self, track: Track) -> Result<tauri::Url, String> {
+        let feed_base = self.feed_base.trim_end_matches('/');
         let text = match (override_base(self.base_env), &self.layout, track) {
             (Some(base), _, _) => format!("{base}/{}/latest.json", track.key()),
             (None, FeedLayout::Directory, _) => {
-                format!("{}/{}/latest.json", self.feed_base, track.key())
+                format!("{feed_base}/{}/latest.json", track.key())
             }
             (None, FeedLayout::GithubReleases { .. }, Track::Release) => {
-                format!("{}/latest/download/latest.json", self.feed_base)
+                format!("{feed_base}/latest/download/latest.json")
             }
             (None, FeedLayout::GithubReleases { beta_channel }, Track::Beta) => {
-                format!("{}/download/{beta_channel}/latest.json", self.feed_base)
+                format!("{feed_base}/download/{beta_channel}/latest.json")
             }
         };
         text.parse()
@@ -289,8 +296,14 @@ pub fn support(
         None | Some(serde_json::Value::Null) => return Ok(Support::Supported),
         Some(serde_json::Value::String(min)) => min,
         Some(other) => {
+            let kind = match other {
+                serde_json::Value::Bool(_) => "a boolean",
+                serde_json::Value::Number(_) => "a number",
+                serde_json::Value::Array(_) => "an array",
+                _ => "an object",
+            };
             return Err(format!(
-                "The update feed's min_supported must be a string, not {other}"
+                "The update feed's min_supported must be a string, not {kind}"
             ));
         }
     };
@@ -346,8 +359,8 @@ pub struct Found {
     pub notes: String,
     /// The feed's release date.
     pub date: Option<String>,
-    /// The feed's whole `latest.json`, for the entries only the app knows, such as an addon
-    /// offer. `None` when nothing is published on the track yet.
+    /// The feed's whole `latest.json`, for the entries only the app knows, such as an offer
+    /// only the app understands. `None` when nothing is published on the track yet.
     pub raw_json: Option<serde_json::Value>,
     /// What the feed says about the running build, see [`support`]. `Unknown` when no feed was
     /// read.
@@ -398,7 +411,7 @@ pub async fn check(
         }
         Err(e) => return Err(format!("Could not check for updates: {e}")),
     };
-    let version = Version::parse(update.version.trim_start_matches('v')).map_err(|e| {
+    let version = Version::parse(&update.version).map_err(|e| {
         format!(
             "The update feed reported an invalid version ({}): {e}",
             update.version

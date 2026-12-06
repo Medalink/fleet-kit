@@ -10,7 +10,7 @@ Rust crates every app in the owner's fleet shares, one crate per system. Apps de
 
 ## Crates
 
-- `fleet-updater`: stable and beta update tracks read from a signed `latest.json`, from Scarlet's updater.
+- `fleet-updater`: release and beta update tracks read from a signed `latest.json`, from Scarlet's updater.
 
 ## fleet-updater
 
@@ -43,4 +43,4 @@ if let Some(update) = found.update {
 
 An app that serves its feeds from its own site, `<feed_base>/<track>/latest.json`, sets `layout: fleet_updater::FeedLayout::Directory`. `found.support` carries the signed `min_supported` outcome (feed contract and signed message in the crate docs); an app clears a refusal only on `Support::Supported`.
 
-`plugins.updater.active: false` in the app config keeps the plugin unregistered (`fleet_updater::is_active`); test and perf builds set it so they never reach the feed. The feed's pubkey and minisign signature check stay in the app's `tauri.conf.json`.
+`plugins.updater.active: false` in the app config keeps the plugin unregistered (`fleet_updater::is_active`); test and perf builds set it so they never reach the feed. The feed's pubkey and minisign signature check stay in the app's `tauri.conf.json`; the crate reads the pubkey and identifier from it to verify the signed `min_supported`.

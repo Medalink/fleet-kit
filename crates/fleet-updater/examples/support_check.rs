@@ -1,6 +1,7 @@
 //! Prints the support a feed file gives a build: `support_check <feed.json> <pubkey file>
-//! <identifier> <track> <version>`. The pubkey file holds `plugins.updater.pubkey`. Run it on a
-//! feed before deploying it to see that the minimum verifies.
+//! <identifier> <track> <version>`. The pubkey file holds `plugins.updater.pubkey`. Exits non-zero when the
+//! minimum is `Unverified`. A `-dev` version is `Supported` without any check, so pass a release
+//! version when verifying a feed.
 
 #![allow(
     clippy::print_stdout,
@@ -35,6 +36,9 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(outcome) => {
             println!("{outcome:?}");
+            if matches!(outcome, Support::Unverified(_)) {
+                return ExitCode::FAILURE;
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
