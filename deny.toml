@@ -1,0 +1,95 @@
+# License, duplicate-version, source and advisory policy from Whisper's deny.toml (Medalink/whisper), read by the flow's
+# deny and advisories gates.
+[graph]
+all-features = true
+
+[advisories]
+# Name each accepted advisory with its reason: { id = "RUSTSEC-YYYY-NNNN", reason = "..." }.
+ignore = [
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained; it comes only from glib-macros 0.18 in tauri's Linux gtk3 stack, with no upgrade" },
+  { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.157 published 2026-12-07; waits for 7-day cooldown (2026-12-14)" },
+  { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.157 published 2026-12-07; waits for 7-day cooldown (2026-12-14)" },
+]
+
+[licenses]
+private = { ignore = true } # our own crates carry LicenseRef-Proprietary and are never published
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "CC0-1.0",
+  "BSL-1.0",
+  "MPL-2.0",
+  "CDLA-Permissive-2.0", # webpki-roots trust store
+]
+
+[bans]
+# A second version of a crate costs a second compile. A new duplicate fails the gate: unify it, or add its name below
+# with the reason. Remove a name once it stops matching (cargo deny then reports it as an unmatched skip).
+multiple-versions = "deny"
+skip = [
+  { crate = "base64@0.21.7", reason = "required by swift-rs 1.0.9" },
+  { crate = "bit-set@0.8.0", reason = "required by dom_query 0.28.0" },
+  { crate = "bit-vec@0.8.0", reason = "required by bit-set 0.8.0" },
+  { crate = "bitflags@1.3.2", reason = "required by javascriptcore-rs 1.1.2" },
+  { crate = "block-buffer@0.10.4", reason = "required by digest 0.10.7" },
+  { crate = "core-foundation@0.9.4", reason = "required by system-configuration 0.7.0" },
+  { crate = "cpufeatures@0.2.17", reason = "required by sha2 0.10.9" },
+  { crate = "crypto-common@0.1.7", reason = "required by digest 0.10.7" },
+  { crate = "cssparser@0.37.0", reason = "required by dom_query 0.28.0" },
+  { crate = "digest@0.10.7", reason = "required by sha2 0.10.9" },
+  { crate = "dom_query@0.28.0", reason = "required by tauri-utils 2.10.3" },
+  { crate = "getrandom@0.2.17", reason = "required by ring 0.17.14" },
+  { crate = "getrandom@0.3.4", reason = "required by tauri 2.12.6" },
+  { crate = "hashbrown@0.12.3", reason = "required by indexmap 1.9.3" },
+  { crate = "heck@0.4.1", reason = "required by glib-macros 0.18.5" },
+  { crate = "html5ever@0.39.0", reason = "required by dom_query 0.28.0" },
+  { crate = "indexmap@1.9.3", reason = "required by schemars 0.8.22" },
+  { crate = "jni@0.21.1", reason = "required by tao 0.37.2" },
+  { crate = "jni-sys@0.3.1", reason = "required by jni 0.21.1" },
+  { crate = "markup5ever@0.39.0", reason = "required by html5ever 0.39.0" },
+  { crate = "miniz_oxide@0.8.9", reason = "required by png 0.18.1" },
+  { crate = "phf@0.13.1", reason = "required by cssparser 0.37.0" },
+  { crate = "phf_codegen@0.13.1", reason = "required by selectors 0.38.0" },
+  { crate = "phf_generator@0.13.1", reason = "required by phf_codegen 0.13.1" },
+  { crate = "phf_macros@0.13.1", reason = "required by phf 0.13.1" },
+  { crate = "phf_shared@0.13.1", reason = "required by phf 0.13.1" },
+  { crate = "proc-macro-crate@1.3.1", reason = "required by gtk3-macros 0.18.2" },
+  { crate = "proc-macro-crate@2.0.2", reason = "required by glib-macros 0.18.5" },
+  { crate = "r-efi@5.3.0", reason = "required by getrandom 0.3.4" },
+  { crate = "selectors@0.38.0", reason = "required by dom_query 0.28.0" },
+  { crate = "serde_spanned@0.6.9", reason = "required by toml 0.8.2" },
+  { crate = "servo_arc@0.4.3", reason = "required by selectors 0.38.0" },
+  { crate = "sha2@0.10.9", reason = "required by wry 0.57.2" },
+  { crate = "string_cache@0.9.0", reason = "required by web_atoms 0.2.6" },
+  { crate = "string_cache_codegen@0.6.1", reason = "required by web_atoms 0.2.6" },
+  { crate = "syn@1.0.109", reason = "required by proc-macro-error 1.0.4" },
+  { crate = "syn@2.0.119", reason = "required by cssparser-macros 0.7.1" },
+  { crate = "thiserror@1.0.69", reason = "required by cairo-rs 0.18.5" },
+  { crate = "thiserror-impl@1.0.69", reason = "required by thiserror 1.0.69" },
+  { crate = "toml@0.8.2", reason = "required by system-deps 6.2.2" },
+  { crate = "toml_datetime@0.6.3", reason = "required by proc-macro-crate 2.0.2" },
+  { crate = "toml_edit@0.19.15", reason = "required by proc-macro-crate 1.3.1" },
+  { crate = "toml_edit@0.20.2", reason = "required by proc-macro-crate 2.0.2" },
+  { crate = "web_atoms@0.2.6", reason = "required by markup5ever 0.39.0" },
+  { crate = "windows-sys@0.45.0", reason = "required by jni 0.21.1" },
+  { crate = "windows-sys@0.52.0", reason = "required by errno 0.3.15" },
+  { crate = "windows-targets@0.42.2", reason = "required by windows-sys 0.45.0" },
+  { crate = "windows_aarch64_gnullvm@0.42.2", reason = "required by windows-targets 0.42.2" },
+  { crate = "windows_aarch64_msvc@0.42.2", reason = "required by windows-targets 0.42.2" },
+  { crate = "windows_i686_gnu@0.42.2", reason = "required by windows-targets 0.42.2" },
+  { crate = "windows_i686_msvc@0.42.2", reason = "required by windows-targets 0.42.2" },
+  { crate = "windows_x86_64_gnu@0.42.2", reason = "required by windows-targets 0.42.2" },
+  { crate = "windows_x86_64_gnullvm@0.42.2", reason = "required by windows-targets 0.42.2" },
+  { crate = "windows_x86_64_msvc@0.42.2", reason = "required by windows-targets 0.42.2" },
+  { crate = "winnow@0.5.40", reason = "required by toml_edit 0.19.15" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
