@@ -7,8 +7,6 @@ all-features = true
 # Name each accepted advisory with its reason: { id = "RUSTSEC-YYYY-NNNN", reason = "..." }.
 ignore = [
   { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained; it comes only from glib-macros 0.18 in tauri's Linux gtk3 stack, with no upgrade" },
-  { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.157 published 2026-12-07; waits for 7-day cooldown (2026-12-14)" },
-  { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.157 published 2026-12-07; waits for 7-day cooldown (2026-12-14)" },
 ]
 
 [licenses]
