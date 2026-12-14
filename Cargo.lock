@@ -872,6 +872,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleet-media"
+version = "0.1.0"
+
+[[package]]
 name = "fleet-updater"
 version = "0.4.0"
 dependencies = [

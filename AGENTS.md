@@ -10,6 +10,7 @@ Rust crates every app in the owner's fleet shares, one crate per system. Apps de
 
 ## Crates
 
+- `fleet-media`: dependency-free JPEG, PNG and WebP header inspection, pixel budgets and thumbnail geometry. Callers own decode limits, orientation, filters, codecs and storage.
 - `fleet-updater`: release and beta update tracks read from a signed `latest.json`, from Scarlet's updater.
 
 ## fleet-updater
